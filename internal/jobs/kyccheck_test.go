@@ -42,6 +42,19 @@ func testStore(t *testing.T) *ledger.AccountStore {
 	return store
 }
 
+func fxTestStore(t *testing.T) *ledger.AccountStore {
+	t.Helper()
+
+	store := testStore(t)
+	for _, currency := range []string{"NGN", "USD"} {
+		err := store.AddFXPosition(&accounts.FXPosition{Account: accounts.Account{BaseAccount: accounts.BaseAccount{AccountID: "FX-" + currency, CurrencyCode: currency}}})
+		if err != nil {
+			t.Fatalf("seeding fx account: %v", err)
+		}
+	}
+	return store
+}
+
 func TestKYCChecker(t *testing.T) {
 	tests := []struct {
 		name    string

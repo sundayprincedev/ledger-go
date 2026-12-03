@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	apperrors "github.com/sundayprincedev/ledger/internal/errors"
@@ -94,9 +95,13 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorIntent}
 	}
 
+	var receiverCurrency string
 	if currCheckErrorReceiver := AccountRegistry.CheckCurrency(intent.ToAccountID, intent.CurrencyCode); currCheckErrorReceiver != nil {
-		//TODO: Run currency conversion pipeline so currencies match (with roundrule)
-		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorReceiver}
+		var mismatch *apperrors.CurrencyMismatchError
+		if !errors.As(currCheckErrorReceiver, &mismatch) {
+			return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorReceiver}
+		}
+		receiverCurrency = mismatch.AccountCurrency
 	}
 
 	if err := kycChecker(AccountRegistry, intent); err != nil {
@@ -116,7 +121,17 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 		return Ack{}, err
 	}
 
-	mainEntry, buildErr := buildDirectEntry(AccountRegistry, jobID, intent, splitCut)
+	var mainEntry ledger.Entry
+	var buildErr error
+	if receiverCurrency == "" {
+		mainEntry, buildErr = buildDirectEntry(AccountRegistry, jobID, intent, splitCut)
+	} else {
+		convertedAmount, convertErr := money.UnitConverter(intent.CurrencyCode, receiverCurrency, splitCut[1])
+		if convertErr != nil {
+			return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepConvert, Err: convertErr}
+		}
+		mainEntry, buildErr = buildCrossCurrencyEntry(AccountRegistry, jobID, intent, splitCut, receiverCurrency, convertedAmount)
+	}
 	if buildErr != nil {
 		return Ack{}, buildErr
 	}

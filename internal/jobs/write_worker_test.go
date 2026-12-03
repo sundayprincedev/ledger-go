@@ -429,41 +429,96 @@ func TestCurrencyMismatchFailsJobAndReleasesClaim(t *testing.T) {
 	}
 }
 
-func TestReceiverCurrencyMismatchFailsJobAndReleasesClaim(t *testing.T) {
-	registry := ledger.NewIDRegistry()
+func crossCurrencyIntent() Intent {
+	intent := testIntent()
+	intent.ToAccountID = "CUR-005"
+	return intent
+}
+
+func runOne(t *testing.T, registry *ledger.IDRegistry, store *ledger.AccountStore, balances *ledger.Balances, target ledger.Journal, job *Job) JobResult {
+	t.Helper()
+
 	wr := NewWriteWorker(context.Background())
-
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 4)
 	resultsCh := make(chan JobResult, 1)
-
-	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), ledger.NewBalances(), testWriter(t)))
-
-	toUSDAccount := testIntent()
-	toUSDAccount.ToAccountID = "CUR-005"
-	job := NewWriteJob(toUSDAccount, 0)
-
+	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, store, balances, target))
 	jobCh <- job
 	close(jobCh)
 	wr.Wg.Wait()
+	return <-resultsCh
+}
 
-	result := <-resultsCh
-	if result.Success || !errors.Is(result.Err, apperrors.ErrCurrencyMismatch) {
-		t.Fatalf("expected ErrCurrencyMismatch, got: %+v", result)
+func TestCrossCurrencyTransferConvertsAndMovesEachCurrencyOnItsOwn(t *testing.T) {
+	registry := ledger.NewIDRegistry()
+	balances := ledger.NewBalances()
+	balances.Set("CUR-001", "NGN", 1000000)
+	target := testWriter(t)
+	job := NewWriteJob(crossCurrencyIntent(), 0)
+
+	result := runOne(t, registry, fxTestStore(t), balances, target, job)
+
+	if !result.Success {
+		t.Fatalf("a cross-currency transfer must succeed: %v", result.Err)
+	}
+	checks := []struct {
+		account, currency string
+		want              int64
+	}{
+		{"CUR-001", "NGN", 1000000 - 60000},
+		{"HOUSE-NGN", "NGN", 1200},
+		{"FX-NGN", "NGN", 58800},
+		{"FX-USD", "USD", -39},
+		{"CUR-005", "USD", 39},
+	}
+	for _, c := range checks {
+		if got := balances.Get(c.account, c.currency); got != c.want {
+			t.Fatalf("%s %s: want %d, got %d", c.account, c.currency, c.want, got)
+		}
 	}
 
-	var mismatch *apperrors.CurrencyMismatchError
-	if !errors.As(result.Err, &mismatch) || mismatch.AccountID != "CUR-005" {
-		t.Fatalf("expected the mismatch to name the receiver, got: %v", result.Err)
+	records, err := target.Recover()
+	if err != nil || len(records) != 1 {
+		t.Fatalf("expected one journal record, got %d (err: %v)", len(records), err)
 	}
+	entry, err := ledger.EntryFromPayload(records[0].Payload, time.Unix(0, records[0].Timestamp))
+	if err != nil || len(entry.Lines) != 5 {
+		t.Fatalf("the journaled entry must decode, validate and have 5 lines, got %d (err: %v)", len(entry.Lines), err)
+	}
+}
+
+func TestCrossCurrencyTransferWithoutFXAccountsFailsAtBuildEntryAndReleasesClaim(t *testing.T) {
+	registry := ledger.NewIDRegistry()
+	job := NewWriteJob(crossCurrencyIntent(), 0)
+
+	result := runOne(t, registry, testStore(t), ledger.NewBalances(), testWriter(t), job)
+
+	if result.Success || !errors.Is(result.Err, apperrors.ErrNoAccountForKind) {
+		t.Fatalf("expected ErrNoAccountForKind, got: %+v", result)
+	}
+	var pipelineErr *apperrors.JobPipelineError
+	if !errors.As(result.Err, &pipelineErr) || pipelineErr.Step != apperrors.PipelineStepBuildEntry {
+		t.Fatalf("expected a build_entry-step pipeline error, got: %v", result.Err)
+	}
+	if _, err := registry.LoadJob(job.ID); !errors.Is(err, apperrors.ErrJobNotFound) {
+		t.Fatalf("a failed job must release its claim, got: %v", err)
+	}
+}
+
+func TestUnknownReceiverStillFailsAtTheCurrencyStep(t *testing.T) {
+	registry := ledger.NewIDRegistry()
+	intent := testIntent()
+	intent.ToAccountID = "NOPE-1"
+	job := NewWriteJob(intent, 0)
+
+	result := runOne(t, registry, fxTestStore(t), ledger.NewBalances(), testWriter(t), job)
 
 	var pipelineErr *apperrors.JobPipelineError
-	if !errors.As(result.Err, &pipelineErr) || pipelineErr.Step != apperrors.PipelineStepCurrency {
-		t.Fatalf("expected a currency-step pipeline error, got: %v", result.Err)
+	if result.Success || !errors.As(result.Err, &pipelineErr) || pipelineErr.Step != apperrors.PipelineStepCurrency {
+		t.Fatalf("an unknown receiver must fail at the currency step, got: %+v", result)
 	}
-
-	if _, err := registry.LoadJob(job.ID); !errors.Is(err, apperrors.ErrJobNotFound) {
-		t.Fatalf("a job rejected after registering must release its claim, got: %v", err)
+	if !errors.Is(result.Err, apperrors.ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound, got: %v", result.Err)
 	}
 }
 

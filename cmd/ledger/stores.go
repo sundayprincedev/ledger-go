@@ -49,6 +49,8 @@ func addSeedAccount(store *ledger.AccountStore, seed data.SeedAccount) error {
 		return store.AddHouse(&accounts.House{Account: base})
 	case accounts.KindSuspense:
 		return store.AddSuspense(&accounts.Suspense{Account: base})
+	case accounts.KindFXPosition:
+		return store.AddFXPosition(&accounts.FXPosition{Account: base})
 	default:
 		return &apperrors.KindError{Kind: seed.Kind, CurrencyCode: seed.CurrencyCode, Err: apperrors.ErrUnknownAccountKind}
 	}

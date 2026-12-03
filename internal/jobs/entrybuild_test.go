@@ -126,3 +126,61 @@ func TestBuildDirectEntryWithoutHouseCut(t *testing.T) {
 		t.Fatalf("unexpected net effects: %+v", net)
 	}
 }
+
+func crossLine(account string, direction ledger.Direction, amount int64, currency, counterparty string) ledger.Line {
+	return ledger.Line{
+		AccountID:    account,
+		Direction:    direction,
+		Amount:       amount,
+		CurrencyCode: currency,
+		Reference:    ledger.Reference{JobID: "job-1", CounterpartyAccountID: counterparty},
+	}
+}
+
+func TestBuildCrossCurrencyEntryWithHouseCut(t *testing.T) {
+	intent := crossCurrencyIntent()
+	shares, err := money.SplitHouseCut(intent.Amount)
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+
+	entry, err := buildCrossCurrencyEntry(fxTestStore(t), "job-1", intent, shares, "USD", 39)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+
+	assertLines(t, entry.Lines, []ledger.Line{
+		crossLine("CUR-001", ledger.Debit, 60000, "NGN", "FX-NGN"),
+		crossLine("HOUSE-NGN", ledger.Credit, 1200, "NGN", "CUR-001"),
+		crossLine("FX-NGN", ledger.Credit, 58800, "NGN", "CUR-001"),
+		crossLine("FX-USD", ledger.Debit, 39, "USD", "CUR-005"),
+		crossLine("CUR-005", ledger.Credit, 39, "USD", "FX-USD"),
+	})
+	if err := entry.Validate(); err != nil {
+		t.Fatalf("each currency must balance on its own: %v", err)
+	}
+}
+
+func TestBuildCrossCurrencyEntryWithoutHouseCut(t *testing.T) {
+	intent := crossCurrencyIntent()
+	intent.Amount = 9000
+	shares, err := money.SplitHouseCut(intent.Amount)
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+
+	entry, err := buildCrossCurrencyEntry(fxTestStore(t), "job-1", intent, shares, "USD", 6)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+
+	assertLines(t, entry.Lines, []ledger.Line{
+		crossLine("CUR-001", ledger.Debit, 9000, "NGN", "FX-NGN"),
+		crossLine("FX-NGN", ledger.Credit, 9000, "NGN", "CUR-001"),
+		crossLine("FX-USD", ledger.Debit, 6, "USD", "CUR-005"),
+		crossLine("CUR-005", ledger.Credit, 6, "USD", "FX-USD"),
+	})
+	if err := entry.Validate(); err != nil {
+		t.Fatalf("each currency must balance on its own: %v", err)
+	}
+}

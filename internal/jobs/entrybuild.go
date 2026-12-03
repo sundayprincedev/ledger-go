@@ -105,3 +105,76 @@ func buildDirectEntry(store *ledger.AccountStore, jobID string, intent Intent, s
 		Lines:     entryLines,
 	}, nil
 }
+
+func systemAccountID(store *ledger.AccountStore, jobID string, kind accounts.Kind, currencyCode string) (string, error) {
+	profile, err := store.FindByKind(kind, currencyCode)
+	if err != nil {
+		return "", &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepBuildEntry, Err: err}
+	}
+	return profile.ID, nil
+}
+
+func buildCrossCurrencyEntry(store *ledger.AccountStore, jobID string, intent Intent, splitCut []int64, receiverCurrency string, receiverAmount int64) (ledger.Entry, error) {
+	entryLines := make([]ledger.Line, 0, 5)
+
+	fxFromID, err := systemAccountID(store, jobID, accounts.KindFXPosition, intent.CurrencyCode)
+	if err != nil {
+		return ledger.Entry{}, err
+	}
+	fxToID, err := systemAccountID(store, jobID, accounts.KindFXPosition, receiverCurrency)
+	if err != nil {
+		return ledger.Entry{}, err
+	}
+
+	entryLines = append(entryLines, ledger.Line{
+		AccountID:    intent.FromAccountID,
+		Direction:    ledger.Debit,
+		Amount:       splitCut[0] + splitCut[1],
+		CurrencyCode: intent.CurrencyCode,
+		Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: fxFromID},
+	})
+
+	if splitCut[0] > 0 {
+		houseID, err := systemAccountID(store, jobID, accounts.KindHouse, intent.CurrencyCode)
+		if err != nil {
+			return ledger.Entry{}, err
+		}
+		entryLines = append(entryLines, ledger.Line{
+			AccountID:    houseID,
+			Direction:    ledger.Credit,
+			Amount:       splitCut[0],
+			CurrencyCode: intent.CurrencyCode,
+			Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: intent.FromAccountID},
+		})
+	}
+
+	entryLines = append(entryLines,
+		ledger.Line{
+			AccountID:    fxFromID,
+			Direction:    ledger.Credit,
+			Amount:       splitCut[1],
+			CurrencyCode: intent.CurrencyCode,
+			Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: intent.FromAccountID},
+		},
+		ledger.Line{
+			AccountID:    fxToID,
+			Direction:    ledger.Debit,
+			Amount:       receiverAmount,
+			CurrencyCode: receiverCurrency,
+			Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: intent.ToAccountID},
+		},
+		ledger.Line{
+			AccountID:    intent.ToAccountID,
+			Direction:    ledger.Credit,
+			Amount:       receiverAmount,
+			CurrencyCode: receiverCurrency,
+			Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: fxToID},
+		},
+	)
+
+	return ledger.Entry{
+		ID:        jobID,
+		Timestamp: time.Now(),
+		Lines:     entryLines,
+	}, nil
+}

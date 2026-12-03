@@ -114,6 +114,24 @@
       "kind": "suspense",
       "currency": "GBP",
       "balance": 0
+    },
+    {
+      "account_id": "FX-NGN",
+      "kind": "fx_position",
+      "currency": "NGN",
+      "balance": 0
+    },
+    {
+      "account_id": "FX-USD",
+      "kind": "fx_position",
+      "currency": "USD",
+      "balance": 0
+    },
+    {
+      "account_id": "FX-GBP",
+      "kind": "fx_position",
+      "currency": "GBP",
+      "balance": 0
     }
   ],
   "operations": [

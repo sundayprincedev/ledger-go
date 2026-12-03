@@ -47,6 +47,10 @@ func TestBuildStoreFromSeed(t *testing.T) {
 		if err != nil || suspense.ID != "SUSPENSE-"+currency {
 			t.Fatalf("suspense account for %s: got %+v (err: %v)", currency, suspense, err)
 		}
+		fx, err := store.FindByKind(accounts.KindFXPosition, currency)
+		if err != nil || fx.ID != "FX-"+currency {
+			t.Fatalf("fx position account for %s: got %+v (err: %v)", currency, fx, err)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ const (
 	KindMerchant        Kind = "merchant"
 	KindHouse           Kind = "house"
 	KindSuspense        Kind = "suspense"
+	KindFXPosition      Kind = "fx_position"
 )
 
 type AuditLogs []string

@@ -79,6 +79,7 @@ const (
 	PipelineStepKYC           PipelineStep = "kyc"
 	PipelineStepDispatch      PipelineStep = "dispatch"
 	PipelineStepSplit         PipelineStep = "split"
+	PipelineStepConvert       PipelineStep = "convert"
 	PipelineStepBuildEntry    PipelineStep = "build_entry"
 	PipelineStepValidateEntry PipelineStep = "validate_entry"
 	PipelineStepMarshal       PipelineStep = "marshal"

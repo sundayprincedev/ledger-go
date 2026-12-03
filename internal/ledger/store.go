@@ -34,7 +34,7 @@ func NewAccountStore() *AccountStore {
 }
 
 func isSystemKind(kind accounts.Kind) bool {
-	return kind == accounts.KindHouse || kind == accounts.KindSuspense
+	return kind == accounts.KindHouse || kind == accounts.KindSuspense || kind == accounts.KindFXPosition
 }
 
 func (s *AccountStore) AddCurrent(a *accounts.CurrentAccount) error {
@@ -76,6 +76,14 @@ func (s *AccountStore) AddSuspense(a *accounts.Suspense) error {
 	return s.add(AccountProfile{
 		ID:           a.AccountID,
 		Kind:         accounts.KindSuspense,
+		CurrencyCode: a.CurrencyCode,
+	})
+}
+
+func (s *AccountStore) AddFXPosition(a *accounts.FXPosition) error {
+	return s.add(AccountProfile{
+		ID:           a.AccountID,
+		Kind:         accounts.KindFXPosition,
 		CurrencyCode: a.CurrencyCode,
 	})
 }

@@ -120,6 +120,8 @@ func TestAccountStoreFindByKind(t *testing.T) {
 		store.AddHouse(&accounts.House{Account: base("HOUSE-NGN", "NGN")}),
 		store.AddHouse(&accounts.House{Account: base("HOUSE-USD", "USD")}),
 		store.AddSuspense(&accounts.Suspense{Account: base("SUSPENSE-NGN", "NGN")}),
+		store.AddFXPosition(&accounts.FXPosition{Account: base("FX-NGN", "NGN")}),
+		store.AddFXPosition(&accounts.FXPosition{Account: base("FX-USD", "USD")}),
 	}
 	for i, err := range adds {
 		if err != nil {
@@ -135,6 +137,8 @@ func TestAccountStoreFindByKind(t *testing.T) {
 		{accounts.KindHouse, "NGN", "HOUSE-NGN"},
 		{accounts.KindHouse, "USD", "HOUSE-USD"},
 		{accounts.KindSuspense, "NGN", "SUSPENSE-NGN"},
+		{accounts.KindFXPosition, "NGN", "FX-NGN"},
+		{accounts.KindFXPosition, "USD", "FX-USD"},
 	}
 	for _, tc := range tests {
 		got, err := store.FindByKind(tc.kind, tc.currency)
@@ -227,5 +231,21 @@ func TestAccountStoreRejectsSecondSystemAccountPerCurrency(t *testing.T) {
 
 	if err := store.AddSuspense(&accounts.Suspense{Account: base("SUSPENSE-NGN", "NGN")}); err != nil {
 		t.Fatalf("a suspense account in the same currency is a different kind and must be allowed: %v", err)
+	}
+}
+
+func TestAccountStoreAllowsOneFXPositionAccountPerCurrency(t *testing.T) {
+	store := NewAccountStore()
+	if err := store.AddFXPosition(&accounts.FXPosition{Account: base("FX-NGN", "NGN")}); err != nil {
+		t.Fatalf("first fx position account: %v", err)
+	}
+
+	err := store.AddFXPosition(&accounts.FXPosition{Account: base("FX-NGN-2", "NGN")})
+	if !errors.Is(err, apperrors.ErrSystemAccountExists) {
+		t.Fatalf("a second fx position account in the same currency must be rejected, got: %v", err)
+	}
+
+	if err := store.AddFXPosition(&accounts.FXPosition{Account: base("FX-USD", "USD")}); err != nil {
+		t.Fatalf("an fx position account in another currency must be allowed: %v", err)
 	}
 }
