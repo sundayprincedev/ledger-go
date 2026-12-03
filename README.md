@@ -12,6 +12,8 @@ Reach Me: sundayprincedev@gmail.com
 - Double-entry `Entry`/`Line`, balanced per currency (not globally), with overflow-checked sums → [`ledger/entry.go`](internal/ledger/entry.go)
 - Startup read pipeline: recover and clean, decode each record, register every written ID as completed; a duplicate ID warns, a bad record stops startup → [`jobs/read_pipeline.go`](internal/jobs/read_pipeline.go)
 - Failure handling: an unknown append outcome marks the job `pending`; the write worker resets the writer, recovers the journal (truncating a torn tail) and runs a resolver that completes the job if its entry landed or frees its ID if not. The resolver also runs at the start of every job while anything is pending → [`jobs/resolver.go`](internal/jobs/resolver.go) · [`jobs/write_worker.go`](internal/jobs/write_worker.go)
+- Bulk transfers (payroll style): the intent states one currency, and **every account in a bulk transfer, the sender and every receiver, must hold that currency**; a receiver in any other currency fails the job at the `currency` step, and bulk transfers are never converted. The amount is split by weight, each receiver is checked against their own receive limit, and a receiver over their limit is skipped and listed in the ack while the rest are paid → [`jobs/write_worker.go`](internal/jobs/write_worker.go) · [`jobs/kyccheck.go`](internal/jobs/kyccheck.go)
+- Cross-currency single transfers: the house cut is taken in the sender's currency, the receiver's share is converted at a fixed rate through USD, and the entry balances per currency through one `fx_position` account per currency → [`money/unit_converter.go`](internal/money/unit_converter.go) · [`constants/fx.go`](internal/constants/fx.go)
 - Append-only journal: CRC-checked records, torn-tail truncation on recovery, a poisoned writer on any write/sync failure, cleared by `Reset` and held shut by `Poison` after a failed recovery → [`journal/writer.go`](internal/journal/writer.go) · [`journal/recovery.go`](internal/journal/recovery.go)
 - `ledger.Journal` interface (`Append`, `Recover`, `Close`, `Reset`, `Poison`) so the file-backed journal can be swapped for Postgres later without touching the ledger → [`ledger/journal.go`](internal/ledger/journal.go)
 - Centralized sentinel errors, one file per owning package, so nothing grows its own ad hoc `errors.go` → [`errors/`](internal/errors/)
@@ -42,9 +44,11 @@ go run ./cmd/ledger -journal /tmp/ledger.log
 - [x] Ack on every success; a completed duplicate is re-acked as `already_completed`
 - [x] Replay applies recovered entries to balances
 - [x] Registry pending state and the resolver, run after a poisoned writer and before every job while jobs are pending
+- [x] Cross-currency single transfers through FX position accounts
+- [x] Bulk transfers: per-receiver KYC, skipped receivers reported in the ack (no house cut on bulk yet)
 - [ ] Evidence log for failed/rejected attempts
 - [ ] Postgres implementation of `ledger.Journal`
 
 ## Status
 
-Early — `cmd/ledger` runs end to end for direct transfers: replay, KYC, line building, journal append, graceful shutdown. In-memory balances, the ack and failure recovery are in. Bulk transfers, the trial balance and the other operation types are not built
+Early — `cmd/ledger` runs end to end for direct transfers: replay, KYC, line building, journal append, graceful shutdown. In-memory balances, the ack and failure recovery are in. Direct and bulk transfers and cross-currency single transfers are in. The trial balance, a house cut on bulk transfers and the other operation types are not built

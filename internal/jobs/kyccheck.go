@@ -1,6 +1,8 @@
 package jobs
 
 import (
+	"errors"
+
 	"github.com/sundayprincedev/ledger/internal/accounts"
 	"github.com/sundayprincedev/ledger/internal/constants"
 	apperrors "github.com/sundayprincedev/ledger/internal/errors"
@@ -20,7 +22,6 @@ func kycChecker(store *ledger.AccountStore, intent Intent) error {
 	}
 
 	if intent.Type == OpBulkTransfer {
-		// TODO: once Allocate produces each recipient's share, call checkAccountLimit with kycReceiver for every recipient
 		return nil
 	}
 
@@ -60,4 +61,34 @@ func checkAccountLimit(store *ledger.AccountStore, accountID string, amount int6
 	}
 
 	return nil
+}
+
+type RejectedRecipient struct {
+	Index     int
+	AccountID string
+	Share     int64
+	Err       error
+}
+
+func kycCheckRecipients(store *ledger.AccountStore, recipients []Recipient, shares []int64) ([]int, []RejectedRecipient, error) {
+	if len(recipients) != len(shares) {
+		return nil, nil, apperrors.ErrRecipientShareMismatch
+	}
+
+	passed := make([]int, 0, len(recipients))
+	var rejected []RejectedRecipient
+
+	for i, recipient := range recipients {
+		err := checkAccountLimit(store, recipient.AccountID, shares[i], kycReceiver)
+		switch {
+		case err == nil:
+			passed = append(passed, i)
+		case errors.Is(err, apperrors.ErrReceiveLimitExceeded):
+			rejected = append(rejected, RejectedRecipient{Index: i, AccountID: recipient.AccountID, Share: shares[i], Err: err})
+		default:
+			return nil, nil, &apperrors.RecipientKYCError{Index: i, AccountID: recipient.AccountID, Err: err}
+		}
+	}
+
+	return passed, rejected, nil
 }

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/sundayprincedev/ledger/internal/accounts"
@@ -176,5 +177,91 @@ func TestKYCFailureFailsJobAndReleasesClaim(t *testing.T) {
 
 	if _, err := registry.LoadJob(job.ID); !errors.Is(err, apperrors.ErrJobNotFound) {
 		t.Fatalf("a job rejected after registering must release its claim, got: %v", err)
+	}
+}
+
+func TestKYCCheckRecipientsSkipsOnlyThoseOverTheirReceiveLimit(t *testing.T) {
+	recipients := []Recipient{{AccountID: "CUR-001"}, {AccountID: "CUR-004"}, {AccountID: "CUR-003"}}
+	shares := []int64{100000, 300000, 100000}
+
+	passed, rejected, err := kycCheckRecipients(testStore(t), recipients, shares)
+	if err != nil {
+		t.Fatalf("kycCheckRecipients: %v", err)
+	}
+
+	if !reflect.DeepEqual(passed, []int{0, 2}) {
+		t.Fatalf("want recipients 0 and 2 to pass, got %v", passed)
+	}
+	if len(rejected) != 1 || rejected[0].Index != 1 || rejected[0].AccountID != "CUR-004" || rejected[0].Share != 300000 {
+		t.Fatalf("want recipient 1 (CUR-004) rejected with its share, got %+v", rejected)
+	}
+	var limitErr *apperrors.LimitError
+	if !errors.As(rejected[0].Err, &limitErr) || limitErr.Limit != 200000 || !errors.Is(rejected[0].Err, apperrors.ErrReceiveLimitExceeded) {
+		t.Fatalf("the rejection must carry the receive limit, got %v", rejected[0].Err)
+	}
+}
+
+func TestKYCCheckRecipientsAllowsAShareExactlyAtTheLimit(t *testing.T) {
+	passed, rejected, err := kycCheckRecipients(testStore(t), []Recipient{{AccountID: "CUR-004"}}, []int64{200000})
+
+	if err != nil || len(rejected) != 0 || !reflect.DeepEqual(passed, []int{0}) {
+		t.Fatalf("a share equal to the limit must pass: passed %v, rejected %+v, err %v", passed, rejected, err)
+	}
+}
+
+func TestKYCCheckRecipientsLetsEveryoneThroughWhenAllAreWithinLimits(t *testing.T) {
+	recipients := []Recipient{{AccountID: "CUR-001"}, {AccountID: "CUR-003"}}
+
+	passed, rejected, err := kycCheckRecipients(testStore(t), recipients, []int64{1000, 2000})
+
+	if err != nil || len(rejected) != 0 || !reflect.DeepEqual(passed, []int{0, 1}) {
+		t.Fatalf("passed %v, rejected %+v, err %v", passed, rejected, err)
+	}
+}
+
+func TestKYCCheckRecipientsReportsEveryViolatorNotJustTheFirst(t *testing.T) {
+	recipients := []Recipient{{AccountID: "CUR-004"}, {AccountID: "CUR-001"}, {AccountID: "CUR-004"}}
+
+	passed, rejected, err := kycCheckRecipients(testStore(t), recipients, []int64{300000, 100, 250000})
+	if err != nil {
+		t.Fatalf("kycCheckRecipients: %v", err)
+	}
+
+	if !reflect.DeepEqual(passed, []int{1}) || len(rejected) != 2 || rejected[0].Index != 0 || rejected[1].Index != 2 {
+		t.Fatalf("passed %v, rejected %+v", passed, rejected)
+	}
+}
+
+func TestKYCCheckRecipientsFailsTheJobForProblemsThatAreNotLimits(t *testing.T) {
+	tests := []struct {
+		name      string
+		recipient string
+		wantErr   error
+	}{
+		{"unknown account", "NOPE-1", apperrors.ErrAccountNotFound},
+		{"tier with no limits", "CUR-009", apperrors.ErrTierLimitsNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			recipients := []Recipient{{AccountID: "CUR-001"}, {AccountID: tc.recipient}}
+
+			_, _, err := kycCheckRecipients(testStore(t), recipients, []int64{100, 100})
+
+			var recipientErr *apperrors.RecipientKYCError
+			if !errors.As(err, &recipientErr) || recipientErr.Index != 1 || recipientErr.AccountID != tc.recipient {
+				t.Fatalf("expected a RecipientKYCError for recipient 1, got %v", err)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("want %v, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestKYCCheckRecipientsRejectsMismatchedInputs(t *testing.T) {
+	_, _, err := kycCheckRecipients(testStore(t), []Recipient{{AccountID: "CUR-001"}}, []int64{1, 2})
+
+	if !errors.Is(err, apperrors.ErrRecipientShareMismatch) {
+		t.Fatalf("expected ErrRecipientShareMismatch, got %v", err)
 	}
 }

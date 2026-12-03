@@ -178,3 +178,59 @@ func buildCrossCurrencyEntry(store *ledger.AccountStore, jobID string, intent In
 		Lines:     entryLines,
 	}, nil
 }
+
+func buildBulkEntry(store *ledger.AccountStore, jobID string, intent Intent, shares []int64, passed []int) (ledger.Entry, error) {
+	suspenseID, err := systemAccountID(store, jobID, accounts.KindSuspense, intent.CurrencyCode)
+	if err != nil {
+		return ledger.Entry{}, err
+	}
+
+	var paidTotal int64
+	for _, index := range passed {
+		paidTotal += shares[index]
+	}
+
+	entryLines := make([]ledger.Line, 0, 2+2*len(passed))
+	entryLines = append(entryLines,
+		ledger.Line{
+			AccountID:    intent.FromAccountID,
+			Direction:    ledger.Debit,
+			Amount:       paidTotal,
+			CurrencyCode: intent.CurrencyCode,
+			Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: suspenseID},
+		},
+		ledger.Line{
+			AccountID:    suspenseID,
+			Direction:    ledger.Credit,
+			Amount:       paidTotal,
+			CurrencyCode: intent.CurrencyCode,
+			Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: intent.FromAccountID},
+		},
+	)
+
+	for _, index := range passed {
+		recipient := intent.Recipients[index]
+		entryLines = append(entryLines,
+			ledger.Line{
+				AccountID:    recipient.AccountID,
+				Direction:    ledger.Credit,
+				Amount:       shares[index],
+				CurrencyCode: intent.CurrencyCode,
+				Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: suspenseID},
+			},
+			ledger.Line{
+				AccountID:    suspenseID,
+				Direction:    ledger.Debit,
+				Amount:       shares[index],
+				CurrencyCode: intent.CurrencyCode,
+				Reference:    ledger.Reference{JobID: jobID, CounterpartyAccountID: recipient.AccountID},
+			},
+		)
+	}
+
+	return ledger.Entry{
+		ID:        jobID,
+		Timestamp: time.Now(),
+		Lines:     entryLines,
+	}, nil
+}

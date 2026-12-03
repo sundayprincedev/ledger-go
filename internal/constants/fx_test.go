@@ -28,3 +28,16 @@ func TestTheBaseCurrencyIsExactlyOneUnit(t *testing.T) {
 		t.Fatalf("the base currency must be 1.0, got %d of scale %d", got, constants.FXRateScale)
 	}
 }
+
+func TestEveryKnownCurrencyHasASingleAndABulkMinimum(t *testing.T) {
+	for code := range money.Currencies {
+		single, ok := constants.AmountThresholdPerCurrency[code]
+		if !ok || single <= 0 {
+			t.Fatalf("currency %s needs a positive single-transfer minimum, got %d (present: %v)", code, single, ok)
+		}
+		bulk, ok := constants.AmountThresholdPerCurrencyForBulkTransfer[code]
+		if !ok || bulk < single {
+			t.Fatalf("currency %s needs a bulk minimum of at least the single one: single %d, bulk %d (present: %v)", code, single, bulk, ok)
+		}
+	}
+}

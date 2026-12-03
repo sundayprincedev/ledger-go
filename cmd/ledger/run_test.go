@@ -42,7 +42,7 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 
 	log := out.String()
-	for _, want := range []string{"transfer limit", "not supported yet"} {
+	for _, want := range []string{"transfer limit", "does not match"} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("expected the output to mention %q:\n%s", want, log)
 		}

@@ -845,3 +845,95 @@ func TestCancelledContextSkipsRecoveryButStillMarksTheJobPending(t *testing.T) {
 		t.Fatal("the leftover pending job must be settled by the next job")
 	}
 }
+
+func bulkIntent(amount int64, recipients ...Recipient) Intent {
+	return Intent{Type: OpBulkTransfer, FromAccountID: "CUR-001", CurrencyCode: "NGN", Amount: amount, Recipients: recipients}
+}
+
+func TestBulkTransferPaysWhoPassesAndReportsWhoWasSkipped(t *testing.T) {
+	registry := ledger.NewIDRegistry()
+	balances := ledger.NewBalances()
+	balances.Set("CUR-001", "NGN", 1000000)
+	job := NewWriteJob(bulkIntent(400000, Recipient{AccountID: "CUR-004", Weight: 600}, Recipient{AccountID: "CUR-003", Weight: 400}), 0)
+
+	result := runOne(t, registry, testStore(t), balances, testWriter(t), job)
+
+	if !result.Success {
+		t.Fatalf("a bulk transfer with a payable receiver must succeed: %v", result.Err)
+	}
+	if want := []SkippedRecipient{{Index: 0, AccountID: "CUR-004", Share: 240000}}; !reflect.DeepEqual(result.Ack.Skipped, want) {
+		t.Fatalf("the ack must list the skipped receiver: want %+v, got %+v", want, result.Ack.Skipped)
+	}
+	if got := balances.Get("CUR-001", "NGN"); got != 1000000-160000 {
+		t.Fatalf("the sender is debited only what was paid, got %d", got)
+	}
+	if got := balances.Get("CUR-003", "NGN"); got != 160000 {
+		t.Fatalf("the payable receiver must get their share, got %d", got)
+	}
+	if got := balances.Get("CUR-004", "NGN"); got != 0 {
+		t.Fatalf("the skipped receiver must get nothing, got %d", got)
+	}
+	if got := balances.Get("SUSPENSE-NGN", "NGN"); got != 0 {
+		t.Fatalf("suspense must net to zero, got %d", got)
+	}
+}
+
+func TestBulkTransferWhereNoReceiverPassesFailsAtKYCAndReleasesTheClaim(t *testing.T) {
+	registry := ledger.NewIDRegistry()
+	balances := ledger.NewBalances()
+	balances.Set("CUR-001", "NGN", 1000000)
+	job := NewWriteJob(bulkIntent(500000, Recipient{AccountID: "CUR-004", Weight: 500}, Recipient{AccountID: "CUR-004", Weight: 500}), 0)
+
+	result := runOne(t, registry, testStore(t), balances, testWriter(t), job)
+
+	var pipelineErr *apperrors.JobPipelineError
+	if result.Success || !errors.As(result.Err, &pipelineErr) || pipelineErr.Step != apperrors.PipelineStepKYC {
+		t.Fatalf("expected a kyc-step failure, got %+v", result)
+	}
+	if !errors.Is(result.Err, apperrors.ErrNoRecipientPassedKYC) {
+		t.Fatalf("expected ErrNoRecipientPassedKYC, got %v", result.Err)
+	}
+	if _, err := registry.LoadJob(job.ID); !errors.Is(err, apperrors.ErrJobNotFound) {
+		t.Fatalf("a failed job must release its claim, got %v", err)
+	}
+	if got := balances.Get("CUR-001", "NGN"); got != 1000000 {
+		t.Fatalf("nothing may be debited, got %d", got)
+	}
+}
+
+func TestBulkTransferToAReceiverInAnotherCurrencyFailsAtTheCurrencyStep(t *testing.T) {
+	registry := ledger.NewIDRegistry()
+	job := NewWriteJob(bulkIntent(100000, Recipient{AccountID: "CUR-004", Weight: 500}, Recipient{AccountID: "CUR-005", Weight: 500}), 0)
+
+	result := runOne(t, registry, testStore(t), ledger.NewBalances(), testWriter(t), job)
+
+	var pipelineErr *apperrors.JobPipelineError
+	if result.Success || !errors.As(result.Err, &pipelineErr) || pipelineErr.Step != apperrors.PipelineStepCurrency {
+		t.Fatalf("expected a currency-step failure, got %+v", result)
+	}
+	if !errors.Is(result.Err, apperrors.ErrCurrencyMismatch) {
+		t.Fatalf("expected ErrCurrencyMismatch, got %v", result.Err)
+	}
+	if _, err := registry.LoadJob(job.ID); !errors.Is(err, apperrors.ErrJobNotFound) {
+		t.Fatalf("a failed job must release its claim, got %v", err)
+	}
+}
+
+func TestBulkTransferRetryIsReAckedWithoutPayingAgain(t *testing.T) {
+	registry := ledger.NewIDRegistry()
+	balances := ledger.NewBalances()
+	balances.Set("CUR-001", "NGN", 1000000)
+	intent := bulkIntent(400000, Recipient{AccountID: "CUR-004", Weight: 600}, Recipient{AccountID: "CUR-003", Weight: 400})
+	store := testStore(t)
+	target := testWriter(t)
+
+	runOne(t, registry, store, balances, target, NewWriteJob(intent, 0))
+	retry := runOne(t, registry, store, balances, target, NewWriteJob(intent, 0))
+
+	if !retry.Success || retry.Ack.Status != AckAlreadyCompleted {
+		t.Fatalf("the retry must be re-acked as already completed, got %+v", retry)
+	}
+	if got := balances.Get("CUR-003", "NGN"); got != 160000 {
+		t.Fatalf("the receiver must be paid once, got %d", got)
+	}
+}

@@ -210,3 +210,39 @@ func NewTransitionError(jobID, from, to, reason string, err error) *TransitionEr
 		Timestamp: time.Now(),
 	}
 }
+
+var ErrRecipientShareMismatch = errors.New("recipients and shares do not line up")
+
+type RecipientKYCError struct {
+	Index     int
+	AccountID string
+	Err       error
+}
+
+func (e *RecipientKYCError) Error() string {
+	return fmt.Sprintf("kyc check of recipient %d (%s) failed: %v", e.Index, e.AccountID, e.Err)
+}
+
+func (e *RecipientKYCError) Unwrap() error {
+	return e.Err
+}
+
+var ErrNoRecipientPassedKYC = errors.New("no receiver is within their receive limit")
+
+var ErrBulkTransferNoRecipients = errors.New("bulk transfer has no recipients")
+
+var ErrIntentAmountBelowMinimum = errors.New("amount is below the minimum for its currency")
+
+type AmountBelowMinimumError struct {
+	CurrencyCode string
+	Amount       int64
+	Minimum      int64
+}
+
+func (e *AmountBelowMinimumError) Error() string {
+	return fmt.Sprintf("amount %d is below the %s minimum of %d", e.Amount, e.CurrencyCode, e.Minimum)
+}
+
+func (e *AmountBelowMinimumError) Unwrap() error {
+	return ErrIntentAmountBelowMinimum
+}

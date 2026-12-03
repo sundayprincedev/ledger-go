@@ -79,61 +79,23 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 
 	claimed = true
 
-	if intent.Type == OpBulkTransfer {
-		// TODO: bulk path: its own currency check, Allocate, KYC on each share, then build the lines
-	}
-
-	if intent.Type != OpSingleTransfer {
+	var mainEntry ledger.Entry
+	var skipped []SkippedRecipient
+	var prepareErr error
+	switch intent.Type {
+	case OpSingleTransfer:
+		mainEntry, prepareErr = prepareSingle(pipelineCtx, AccountRegistry, jobID, intent)
+	case OpBulkTransfer:
+		mainEntry, skipped, prepareErr = prepareBulk(pipelineCtx, AccountRegistry, jobID, intent)
+	default:
 		return Ack{}, &apperrors.JobPipelineError{
 			JobID: jobID,
 			Step:  apperrors.PipelineStepDispatch,
 			Err:   &apperrors.UnsupportedOpTypeError{Type: string(intent.Type)},
 		}
 	}
-
-	if currCheckErrorIntent := AccountRegistry.CheckCurrency(intent.FromAccountID, intent.CurrencyCode); currCheckErrorIntent != nil {
-		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorIntent}
-	}
-
-	var receiverCurrency string
-	if currCheckErrorReceiver := AccountRegistry.CheckCurrency(intent.ToAccountID, intent.CurrencyCode); currCheckErrorReceiver != nil {
-		var mismatch *apperrors.CurrencyMismatchError
-		if !errors.As(currCheckErrorReceiver, &mismatch) {
-			return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorReceiver}
-		}
-		receiverCurrency = mismatch.AccountCurrency
-	}
-
-	if err := kycChecker(AccountRegistry, intent); err != nil {
-		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepKYC, Err: err}
-	}
-
-	splitCut, splitErr := money.SplitHouseCut(intent.Amount)
-	if splitErr != nil {
-		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepSplit, Err: splitErr}
-	}
-
-	if len(splitCut) != 2 {
-		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepSplit, Err: apperrors.ErrSplitShareCount}
-	}
-
-	if err := checkContext(pipelineCtx, jobID, apperrors.PipelineStepBuildEntry); err != nil {
-		return Ack{}, err
-	}
-
-	var mainEntry ledger.Entry
-	var buildErr error
-	if receiverCurrency == "" {
-		mainEntry, buildErr = buildDirectEntry(AccountRegistry, jobID, intent, splitCut)
-	} else {
-		convertedAmount, convertErr := money.UnitConverter(intent.CurrencyCode, receiverCurrency, splitCut[1])
-		if convertErr != nil {
-			return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepConvert, Err: convertErr}
-		}
-		mainEntry, buildErr = buildCrossCurrencyEntry(AccountRegistry, jobID, intent, splitCut, receiverCurrency, convertedAmount)
-	}
-	if buildErr != nil {
-		return Ack{}, buildErr
+	if prepareErr != nil {
+		return Ack{}, prepareErr
 	}
 
 	if entryValidationErr := mainEntry.Validate(); entryValidationErr != nil {
@@ -208,5 +170,108 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepComplete, Err: err}
 	}
 
-	return newAck(jobID, AckCompleted), nil
+	ack := newAck(jobID, AckCompleted)
+	ack.Skipped = skipped
+	return ack, nil
+}
+
+func prepareSingle(ctx context.Context, store *ledger.AccountStore, jobID string, intent Intent) (ledger.Entry, error) {
+	if currCheckErrorIntent := store.CheckCurrency(intent.FromAccountID, intent.CurrencyCode); currCheckErrorIntent != nil {
+		return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorIntent}
+	}
+
+	var receiverCurrency string
+	if currCheckErrorReceiver := store.CheckCurrency(intent.ToAccountID, intent.CurrencyCode); currCheckErrorReceiver != nil {
+		var mismatch *apperrors.CurrencyMismatchError
+		if !errors.As(currCheckErrorReceiver, &mismatch) {
+			return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorReceiver}
+		}
+		receiverCurrency = mismatch.AccountCurrency
+	}
+
+	if err := kycChecker(store, intent); err != nil {
+		return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepKYC, Err: err}
+	}
+
+	splitCut, splitErr := money.SplitHouseCut(intent.Amount)
+	if splitErr != nil {
+		return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepSplit, Err: splitErr}
+	}
+
+	if len(splitCut) != 2 {
+		return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepSplit, Err: apperrors.ErrSplitShareCount}
+	}
+
+	if err := checkContext(ctx, jobID, apperrors.PipelineStepBuildEntry); err != nil {
+		return ledger.Entry{}, err
+	}
+
+	var mainEntry ledger.Entry
+	var buildErr error
+	if receiverCurrency == "" {
+		mainEntry, buildErr = buildDirectEntry(store, jobID, intent, splitCut)
+	} else {
+		convertedAmount, convertErr := money.UnitConverter(intent.CurrencyCode, receiverCurrency, splitCut[1])
+		if convertErr != nil {
+			return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepConvert, Err: convertErr}
+		}
+		mainEntry, buildErr = buildCrossCurrencyEntry(store, jobID, intent, splitCut, receiverCurrency, convertedAmount)
+	}
+	return mainEntry, buildErr
+}
+
+func prepareBulk(ctx context.Context, store *ledger.AccountStore, jobID string, intent Intent) (ledger.Entry, []SkippedRecipient, error) {
+	recipients := intent.Recipients
+	if len(recipients) == 0 {
+		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepIntent, Err: apperrors.ErrBulkTransferNoRecipients}
+	}
+
+	for _, recipient := range recipients {
+		if err := checkContext(ctx, jobID, apperrors.PipelineStepIntent); err != nil {
+			return ledger.Entry{}, nil, err
+		}
+		if currCheckError := store.CheckCurrency(recipient.AccountID, intent.CurrencyCode); currCheckError != nil {
+			return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckError}
+		}
+	}
+
+	if currCheckErrorIntent := store.CheckCurrency(intent.FromAccountID, intent.CurrencyCode); currCheckErrorIntent != nil {
+		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorIntent}
+	}
+
+	if err := kycChecker(store, intent); err != nil {
+		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepKYC, Err: err}
+	}
+
+	weights := make([]int64, len(recipients))
+	for i, recipient := range recipients {
+		weights[i] = recipient.Weight
+	}
+	shares, allocateErr := money.Allocate(intent.Amount, weights)
+	if allocateErr != nil {
+		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepSplit, Err: allocateErr}
+	}
+
+	passed, rejected, recipientErr := kycCheckRecipients(store, recipients, shares)
+	if recipientErr != nil {
+		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepKYC, Err: recipientErr}
+	}
+	if len(passed) == 0 {
+		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepKYC, Err: apperrors.ErrNoRecipientPassedKYC}
+	}
+
+	skipped := make([]SkippedRecipient, len(rejected))
+	for i, r := range rejected {
+		skipped[i] = SkippedRecipient{Index: r.Index, AccountID: r.AccountID, Share: r.Share}
+	}
+
+	if err := checkContext(ctx, jobID, apperrors.PipelineStepBuildEntry); err != nil {
+		return ledger.Entry{}, nil, err
+	}
+
+	entry, buildErr := buildBulkEntry(store, jobID, intent, shares, passed)
+	if buildErr != nil {
+		return ledger.Entry{}, nil, buildErr
+	}
+	return entry, skipped, nil
 }

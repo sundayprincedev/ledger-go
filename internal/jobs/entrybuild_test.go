@@ -184,3 +184,54 @@ func TestBuildCrossCurrencyEntryWithoutHouseCut(t *testing.T) {
 		t.Fatalf("each currency must balance on its own: %v", err)
 	}
 }
+
+func TestBuildBulkEntryPaysOnlyThePassedRecipientsThroughSuspense(t *testing.T) {
+	intent := Intent{
+		Type:          OpBulkTransfer,
+		FromAccountID: "CUR-001",
+		CurrencyCode:  "NGN",
+		Amount:        400000,
+		Recipients:    []Recipient{{AccountID: "CUR-004", Weight: 600}, {AccountID: "CUR-003", Weight: 400}},
+	}
+
+	entry, err := buildBulkEntry(testStore(t), "job-1", intent, []int64{240000, 160000}, []int{1})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+
+	assertLines(t, entry.Lines, []ledger.Line{
+		line("CUR-001", ledger.Debit, 160000, "SUSPENSE-NGN"),
+		line("SUSPENSE-NGN", ledger.Credit, 160000, "CUR-001"),
+		line("CUR-003", ledger.Credit, 160000, "SUSPENSE-NGN"),
+		line("SUSPENSE-NGN", ledger.Debit, 160000, "CUR-003"),
+	})
+	if err := entry.Validate(); err != nil {
+		t.Fatalf("the entry must balance: %v", err)
+	}
+	net := netEffects(entry.Lines)
+	if net["CUR-001"] != -160000 || net["CUR-003"] != 160000 || net["SUSPENSE-NGN"] != 0 {
+		t.Fatalf("unexpected net effects: %v", net)
+	}
+}
+
+func TestBuildBulkEntryForEveryoneHasTwoLinesPerRecipientPlusTwo(t *testing.T) {
+	intent := Intent{
+		Type:          OpBulkTransfer,
+		FromAccountID: "CUR-001",
+		CurrencyCode:  "NGN",
+		Amount:        100001,
+		Recipients:    []Recipient{{AccountID: "CUR-004", Weight: 500}, {AccountID: "CUR-003", Weight: 500}},
+	}
+
+	entry, err := buildBulkEntry(testStore(t), "job-1", intent, []int64{50001, 50000}, []int{0, 1})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+
+	if len(entry.Lines) != 6 {
+		t.Fatalf("want 6 lines, got %d", len(entry.Lines))
+	}
+	if net := netEffects(entry.Lines); net["CUR-001"] != -100001 || net["CUR-004"] != 50001 || net["CUR-003"] != 50000 || net["SUSPENSE-NGN"] != 0 {
+		t.Fatalf("unexpected net effects: %v", net)
+	}
+}

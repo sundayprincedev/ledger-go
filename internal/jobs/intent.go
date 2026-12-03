@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sundayprincedev/ledger/internal/constants"
 	apperrors "github.com/sundayprincedev/ledger/internal/errors"
 	"github.com/sundayprincedev/ledger/internal/money"
 )
@@ -84,11 +85,24 @@ func (i Intent) Validate() error {
 			Err:            apperrors.ErrIntentInvalidAmount,
 		}
 	}
+
 	if _, ok := money.CurrencyExists(i.CurrencyCode); !ok {
 		return &apperrors.IntentValidationError{
 			Step:           apperrors.IntentStepCurrency,
 			RecipientIndex: -1,
 			Err:            &apperrors.CurrencyError{Code: i.CurrencyCode},
+		}
+	}
+
+	thresholds := constants.AmountThresholdPerCurrency
+	if i.Type == OpBulkTransfer {
+		thresholds = constants.AmountThresholdPerCurrencyForBulkTransfer
+	}
+	if minimum := thresholds[i.CurrencyCode]; i.Amount < minimum {
+		return &apperrors.IntentValidationError{
+			Step:           apperrors.IntentStepAmount,
+			RecipientIndex: -1,
+			Err:            &apperrors.AmountBelowMinimumError{CurrencyCode: i.CurrencyCode, Amount: i.Amount, Minimum: minimum},
 		}
 	}
 
