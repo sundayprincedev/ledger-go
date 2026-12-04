@@ -12,7 +12,7 @@ func TestRunJobPanicFailsJobAndReportsResult(t *testing.T) {
 	wp := NewWorkerPool(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wp.Start(1, jobCh, errCh, resultsCh, func(ctx context.Context, job *Job) error {
@@ -25,7 +25,7 @@ func TestRunJobPanicFailsJobAndReportsResult(t *testing.T) {
 	wp.Wg.Wait()
 
 	var workerErr *apperrors.WorkerJobError
-	if err := <-errCh; !errors.As(err, &workerErr) || workerErr.Reason != "panic" || workerErr.Stack == "" {
+	if err := (<-errCh).Err; !errors.As(err, &workerErr) || workerErr.Reason != "panic" || workerErr.Stack == "" {
 		t.Fatalf("expected a panic WorkerJobError carrying a stack, got: %v", err)
 	}
 
@@ -43,7 +43,7 @@ func TestRunJobUnknownOutcomeMovesJobToOutcomePending(t *testing.T) {
 	wp := NewWorkerPool(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wp.Start(1, jobCh, errCh, resultsCh, func(ctx context.Context, job *Job) error {
@@ -60,7 +60,7 @@ func TestRunJobUnknownOutcomeMovesJobToOutcomePending(t *testing.T) {
 	}
 
 	var workerErr *apperrors.WorkerJobError
-	if err := <-errCh; !errors.As(err, &workerErr) || workerErr.Reason != "outcome unknown" {
+	if err := (<-errCh).Err; !errors.As(err, &workerErr) || workerErr.Reason != "outcome unknown" {
 		t.Fatalf("expected an 'outcome unknown' worker error, got: %v", err)
 	}
 
@@ -77,7 +77,7 @@ func TestRunJobPlainFailureStillEndsFailed(t *testing.T) {
 	wp := NewWorkerPool(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wp.Start(1, jobCh, errCh, resultsCh, func(ctx context.Context, job *Job) error {
@@ -94,11 +94,37 @@ func TestRunJobPlainFailureStillEndsFailed(t *testing.T) {
 	}
 
 	var workerErr *apperrors.WorkerJobError
-	if err := <-errCh; !errors.As(err, &workerErr) || workerErr.Reason != "job failed" {
+	if err := (<-errCh).Err; !errors.As(err, &workerErr) || workerErr.Reason != "job failed" {
 		t.Fatalf("expected a 'job failed' worker error, got: %v", err)
 	}
 
 	if job.Transition(StateCommitted) {
 		t.Fatal("failed is terminal, so it must not move on")
+	}
+}
+
+func TestRunJobFailureCarriesTheJobPayload(t *testing.T) {
+	wp := NewWorkerPool(context.Background())
+
+	jobCh := make(chan *Job, 1)
+	errCh := make(chan Failure, 2)
+	resultsCh := make(chan JobResult, 1)
+
+	wp.Start(1, jobCh, errCh, resultsCh, func(ctx context.Context, job *Job) error {
+		return errors.New("boom")
+	})
+
+	intent := Intent{Type: OpSingleTransfer, FromAccountID: "A", ToAccountID: "B", CurrencyCode: "USD", Amount: 5000}
+	jobCh <- &Job{ID: "payload-job", Payload: intent}
+	close(jobCh)
+	wp.Wg.Wait()
+
+	failure := <-errCh
+	if failure.JobID != "payload-job" {
+		t.Fatalf("expected the failure to name its job, got %q", failure.JobID)
+	}
+	got, ok := failure.Payload.(Intent)
+	if !ok || got.FromAccountID != "A" || got.Amount != 5000 {
+		t.Fatalf("expected the failure to carry the job's intent, got %#v", failure.Payload)
 	}
 }

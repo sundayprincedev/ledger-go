@@ -77,7 +77,7 @@ func runJobsWith(t *testing.T, registry *ledger.IDRegistry, balances *ledger.Bal
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, len(batch))
-	errCh := make(chan error, 2*len(batch))
+	errCh := make(chan Failure, 2*len(batch))
 	resultsCh := make(chan JobResult, len(batch))
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), balances, target))
@@ -110,7 +110,7 @@ func TestWriteWorkRunsThroughPool(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 2)
-	errCh := make(chan error, 4)
+	errCh := make(chan Failure, 4)
 	resultsCh := make(chan JobResult, 2)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), ledger.NewBalances(), testWriter(t)))
@@ -159,7 +159,7 @@ func TestCompletedDuplicateWritesNothingAndMovesNoBalance(t *testing.T) {
 	second := NewWriteJob(testIntent(), 0)
 
 	jobCh := make(chan *Job, 2)
-	errCh := make(chan error, 8)
+	errCh := make(chan Failure, 8)
 	resultsCh := make(chan JobResult, 2)
 	wr := NewWriteWorker(context.Background())
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), balances, target))
@@ -185,7 +185,7 @@ func TestSuccessfulJobAppliesItsEntryToBalancesBeforeCompleting(t *testing.T) {
 
 	job := NewWriteJob(intent, 0)
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 4)
+	errCh := make(chan Failure, 4)
 	resultsCh := make(chan JobResult, 1)
 	wr := NewWriteWorker(context.Background())
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), balances, testWriter(t)))
@@ -214,7 +214,7 @@ func TestFailedAppendLeavesBalancesUntouched(t *testing.T) {
 
 	job := NewWriteJob(intent, 0)
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 4)
+	errCh := make(chan Failure, 4)
 	resultsCh := make(chan JobResult, 1)
 	wr := NewWriteWorker(context.Background())
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), balances, target))
@@ -368,7 +368,7 @@ func TestInvalidIntentIsRejectedBeforeRegister(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), ledger.NewBalances(), testWriter(t)))
@@ -401,7 +401,7 @@ func TestCurrencyMismatchFailsJobAndReleasesClaim(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), ledger.NewBalances(), testWriter(t)))
@@ -440,7 +440,7 @@ func runOne(t *testing.T, registry *ledger.IDRegistry, store *ledger.AccountStor
 
 	wr := NewWriteWorker(context.Background())
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 4)
+	errCh := make(chan Failure, 4)
 	resultsCh := make(chan JobResult, 1)
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, store, balances, target))
 	jobCh <- job
@@ -527,7 +527,7 @@ func TestUnsupportedOpTypeFailsJobAndReleasesClaim(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), ledger.NewBalances(), testWriter(t)))
@@ -560,7 +560,7 @@ func TestMissingSuspenseAccountFailsJobAndReleasesClaim(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, ledger.NewAccountStore(), ledger.NewBalances(), testWriter(t)))
@@ -608,7 +608,7 @@ func TestMissingHouseAccountFailsWhenACutApplies(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, storeWithoutHouse(t), ledger.NewBalances(), testWriter(t)))
@@ -639,7 +639,7 @@ func TestMissingHouseAccountDoesNotMatterBelowTheThreshold(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, storeWithoutHouse(t), ledger.NewBalances(), testWriter(t)))

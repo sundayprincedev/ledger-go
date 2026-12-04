@@ -23,7 +23,7 @@ func NewWorkerPool(parent context.Context) *WorkerPool {
 	return &WorkerPool{Ctx: ctx, Cancel: cancel}
 }
 
-func (wp *WorkerPool) Start(workerCount int, jobCh <-chan *Job, errCh chan<- error, resultsCh chan<- JobResult, work WorkFunc) {
+func (wp *WorkerPool) Start(workerCount int, jobCh <-chan *Job, errCh chan<- Failure, resultsCh chan<- JobResult, work WorkFunc) {
 	wp.Wg.Add(workerCount)
 	for range workerCount {
 		go func() {
@@ -40,26 +40,26 @@ func (wp *WorkerPool) Start(workerCount int, jobCh <-chan *Job, errCh chan<- err
 	}()
 }
 
-func (wp *WorkerPool) runJob(job *Job, errCh chan<- error, resultsCh chan<- JobResult, work WorkFunc) {
+func (wp *WorkerPool) runJob(job *Job, errCh chan<- Failure, resultsCh chan<- JobResult, work WorkFunc) {
 	defer func() {
 		if r := recover(); r != nil {
 			buf := make([]byte, 4096)
 			n := runtime.Stack(buf, false)
 			panicErr := fmt.Errorf("%v", r)
-			errCh <- apperrors.NewWorkerJobErrorWithStack(job.ID, "panic", panicErr, string(buf[:n]))
+			errCh <- newFailure(job, apperrors.NewWorkerJobErrorWithStack(job.ID, "panic", panicErr, string(buf[:n])))
 			job.Transition(StateFailed)
 			resultsCh <- JobResult{JobID: job.ID, Success: false, Err: panicErr}
 		}
 	}()
 
 	if err := wp.Ctx.Err(); err != nil {
-		errCh <- apperrors.NewWorkerJobError(job.ID, "pool shutting down", err)
+		errCh <- newFailure(job, apperrors.NewWorkerJobError(job.ID, "pool shutting down", err))
 		return
 	}
 
 	from := JobState(job.State.Load())
 	if !job.Transition(StateRunning) {
-		errCh <- apperrors.NewTransitionError(job.ID, from.String(), StateRunning.String(), "unexpected state", nil)
+		errCh <- newFailure(job, apperrors.NewTransitionError(job.ID, from.String(), StateRunning.String(), "unexpected state", nil))
 		return
 	}
 
@@ -75,16 +75,16 @@ func (wp *WorkerPool) runJob(job *Job, errCh chan<- error, resultsCh chan<- JobR
 
 		from = JobState(job.State.Load())
 		if !job.Transition(target) {
-			errCh <- apperrors.NewTransitionError(job.ID, from.String(), target.String(), "unexpected state", nil)
+			errCh <- newFailure(job, apperrors.NewTransitionError(job.ID, from.String(), target.String(), "unexpected state", nil))
 		}
-		errCh <- apperrors.NewWorkerJobError(job.ID, reason, err)
+		errCh <- newFailure(job, apperrors.NewWorkerJobError(job.ID, reason, err))
 		resultsCh <- JobResult{JobID: job.ID, Success: false, Err: err}
 		return
 	}
 
 	from = JobState(job.State.Load())
 	if !job.Transition(StateCompleted) {
-		errCh <- apperrors.NewTransitionError(job.ID, from.String(), StateCompleted.String(), "unexpected state", nil)
+		errCh <- newFailure(job, apperrors.NewTransitionError(job.ID, from.String(), StateCompleted.String(), "unexpected state", nil))
 		return
 	}
 

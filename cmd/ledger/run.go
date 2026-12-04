@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sundayprincedev/ledger/internal/data"
+	"github.com/sundayprincedev/ledger/internal/eledger"
 	apperrors "github.com/sundayprincedev/ledger/internal/errors"
 	"github.com/sundayprincedev/ledger/internal/jobs"
 	"github.com/sundayprincedev/ledger/internal/journal"
@@ -21,6 +22,7 @@ import (
 type config struct {
 	seedPath    string
 	journalPath string
+	eledgerPath string
 	grace       time.Duration
 }
 
@@ -42,13 +44,31 @@ type summary struct {
 func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 	logger := log.New(out, "", 0)
 
+	var errorLog eledger.Sink
+	errorLog, err := eledger.OpenELedgerWriter(cfg.eledgerPath)
+	if err != nil {
+		return summary{}, err
+	}
+	shutdownReason := eledger.ShutdownStartupFailed
+	defer func() {
+		if err := errorLog.Shutdown(shutdownReason); err != nil {
+			logger.Printf("shutting down the error ledger: %v", err)
+		}
+	}()
+
+	if err := errorLog.RecordStartup(); err != nil {
+		return summary{}, err
+	}
+
 	seed, err := data.Load(cfg.seedPath)
 	if err != nil {
+		recordSequenceFailure(errorLog, logger, err, "failed to load seed file")
 		return summary{}, err
 	}
 
 	store, err := buildStore(seed.Accounts)
 	if err != nil {
+		recordSequenceFailure(errorLog, logger, err, "failed to build store")
 		return summary{}, err
 	}
 
@@ -61,6 +81,7 @@ func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 
 	replay, err := jobs.StartReadPipeline(ctx, cfg.journalPath, registry, balances)
 	if err != nil {
+		recordSequenceFailure(errorLog, logger, err, "failed to start read pipeline")
 		return summary{}, err
 	}
 	logger.Printf("replayed %d journal entries: %d registered, %d duplicates",
@@ -82,11 +103,11 @@ func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 	worker := jobs.NewWriteWorker(workCtx)
 
 	jobCh := make(chan *jobs.Job)
-	errCh := make(chan error, 16)
+	errCh := make(chan jobs.Failure, 16)
 	resultsCh := make(chan jobs.JobResult, 16)
 
 	worker.Start(1, jobCh, errCh, resultsCh, worker.WriteWork(registry, store, balances, file))
-	collected := collect(errCh, resultsCh, logger)
+	collected := collect(errCh, resultsCh, errorLog, logger)
 
 	sentCh := make(chan int, 1)
 	go func() {
@@ -100,8 +121,14 @@ func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 	}()
 
 	forced := drain(ctx, done, cfg.grace, cancelWork)
-	if forced {
+	switch {
+	case forced:
+		shutdownReason = eledger.ShutdownGraceExpired
 		logger.Printf("grace period of %s expired: in-flight work was cancelled", cfg.grace)
+	case ctx.Err() != nil:
+		shutdownReason = eledger.ShutdownSignal
+	default:
+		shutdownReason = eledger.ShutdownCompleted
 	}
 
 	close(errCh)
@@ -117,6 +144,12 @@ func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 		result.sent, result.tally.succeeded, result.tally.alreadyDone, result.tally.failed, result.tally.outcomePending)
 
 	return result, nil
+}
+
+func recordSequenceFailure(errorLog eledger.Sink, logger *log.Logger, err error, note string) {
+	if writeErr := errorLog.Write(eledger.EntryFromSequence(err, note)); writeErr != nil {
+		logger.Printf("error ledger write failed: %v", writeErr)
+	}
 }
 
 func feed(ctx context.Context, intents []jobs.Intent, jobCh chan<- *jobs.Job) int {
@@ -157,15 +190,18 @@ func drain(ctx context.Context, done <-chan struct{}, grace time.Duration, cance
 	}
 }
 
-func collect(errCh <-chan error, resultsCh <-chan jobs.JobResult, logger *log.Logger) func() tally {
+func collect(errCh <-chan jobs.Failure, resultsCh <-chan jobs.JobResult, errorLog eledger.Sink, logger *log.Logger) func() tally {
 	var wg sync.WaitGroup
 	var t tally
 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for err := range errCh {
-			logger.Printf("error    %v", err)
+		for failure := range errCh {
+			logger.Printf("error    %v", failure.Err)
+			if err := errorLog.Write(eledger.EntryFromFailure(failure)); err != nil {
+				logger.Printf("error ledger write failed: %v", err)
+			}
 		}
 	}()
 	go func() {

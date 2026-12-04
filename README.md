@@ -16,6 +16,7 @@ Reach Me: sundayprincedev@gmail.com
 - Cross-currency single transfers: the house cut is taken in the sender's currency, the receiver's share is converted at a fixed rate through USD, and the entry balances per currency through one `fx_position` account per currency → [`money/unit_converter.go`](internal/money/unit_converter.go) · [`constants/fx.go`](internal/constants/fx.go)
 - Append-only journal: CRC-checked records, torn-tail truncation on recovery, a poisoned writer on any write/sync failure, cleared by `Reset` and held shut by `Poison` after a failed recovery → [`journal/writer.go`](internal/journal/writer.go) · [`journal/recovery.go`](internal/journal/recovery.go)
 - `ledger.Journal` interface (`Append`, `Recover`, `Close`, `Reset`, `Poison`) so the file-backed journal can be swapped for Postgres later without touching the ledger → [`ledger/journal.go`](internal/ledger/journal.go)
+- Error ledger (e-ledger): an append-only JSON-lines evidence log of everything that went wrong. Every failed job is recorded with its intent, a category (write, currency, transfer, system), its full error chain and a note; every startup failure is recorded too. Each run opens with a startup record and closes with a shutdown marker that names the reason, so a run that left no marker is reported as a crash on the next start. Records carry sequential IDs, are fsynced one by one, and a torn last line is truncated on open → [`eledger/`](internal/eledger/)
 - Centralized sentinel errors, one file per owning package, so nothing grows its own ad hoc `errors.go` → [`errors/`](internal/errors/)
 - KYC tiers (1–3) with per-tier transfer limits, seeded onto customer and merchant accounts and enforced by the `kyc` stage of the write pipeline → [`constants/kyc.go`](internal/constants/kyc.go)
 - Seed data: accounts + operations, not entries. Operations are requests that flow through the system and get turned into entries — never pre-baked → [`data/seed.json`](internal/data/seed.json)
@@ -25,10 +26,12 @@ Reach Me: sundayprincedev@gmail.com
 ```bash
 go build ./...
 go test ./...
-go run ./cmd/ledger -journal /tmp/ledger.log
+go run ./cmd/ledger -journal /tmp/ledger.log -eledger /tmp/errors.jsonl
 ```
 
-`cmd/ledger` loads the seed, builds the stores, turns the seeded transfers into jobs, and runs them through the write pipeline with one write worker. Before the worker starts, it recovers the journal (truncating a torn tail), decodes every record and registers each entry ID as completed. Running again against the same journal therefore writes nothing twice: the already written transfers are rejected at `register`. SIGTERM and SIGINT stop new work and give what is already running 4 seconds to finish before it is cancelled; a second signal exits at once.
+`cmd/ledger` loads the seed, builds the stores, turns the seeded transfers into jobs, and runs them through the write pipeline with one write worker. Before the worker starts, it recovers the journal (truncating a torn tail), decodes every record and registers each entry ID as completed. Running again against the same journal therefore writes nothing twice: the already written transfers are re-acked as `already_completed`. SIGTERM and SIGINT stop new work and give what is already running 4 seconds to finish before it is cancelled; a second signal exits at once.
+
+Every failure is also written to the error ledger (`internal/data/errors.jsonl` by default), one JSON object per line, so `grep` or `jq` can answer questions like "which jobs failed at KYC today". The last line of a run is always its shutdown marker, with the reason: `completed`, `signal`, `grace expired` or `startup failed`.
 
 ## Design
 
@@ -46,9 +49,10 @@ go run ./cmd/ledger -journal /tmp/ledger.log
 - [x] Registry pending state and the resolver, run after a poisoned writer and before every job while jobs are pending
 - [x] Cross-currency single transfers through FX position accounts
 - [x] Bulk transfers: per-receiver KYC, skipped receivers reported in the ack (no house cut on bulk yet)
-- [ ] Evidence log for failed/rejected attempts
+- [x] Evidence log for failed attempts and startup failures, with crash detection
+- [ ] Error ledger fallback: Postgres, then stderr, merged back into the file at startup
 - [ ] Postgres implementation of `ledger.Journal`
 
 ## Status
 
-Early — `cmd/ledger` runs end to end for direct transfers: replay, KYC, line building, journal append, graceful shutdown. In-memory balances, the ack and failure recovery are in. Direct and bulk transfers and cross-currency single transfers are in. The trial balance, a house cut on bulk transfers and the other operation types are not built
+Early — `cmd/ledger` runs end to end for direct transfers: replay, KYC, line building, journal append, graceful shutdown. In-memory balances, the ack, failure recovery and the error ledger are in. Direct and bulk transfers and cross-currency single transfers are in. The trial balance, a house cut on bulk transfers and the other operation types are not built

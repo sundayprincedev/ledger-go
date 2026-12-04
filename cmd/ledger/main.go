@@ -19,6 +19,7 @@ func realMain() int {
 	cfg := config{grace: constants.ShutdownGracePeriod}
 	flag.StringVar(&cfg.seedPath, "seed", constants.DefaultSeedPath, "path to the seed file")
 	flag.StringVar(&cfg.journalPath, "journal", constants.DefaultJournalPath, "path to the journal file")
+	flag.StringVar(&cfg.eledgerPath, "eledger", constants.DefaultELedgerPath, "path to the error ledger file")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

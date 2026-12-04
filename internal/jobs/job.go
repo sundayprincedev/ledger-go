@@ -59,6 +59,16 @@ func (j *Job) timeout() time.Duration {
 	return j.Timeout
 }
 
+type Failure struct {
+	JobID   string
+	Payload any
+	Err     error
+}
+
+func newFailure(job *Job, err error) Failure {
+	return Failure{JobID: job.ID, Payload: job.Payload, Err: err}
+}
+
 type JobResult struct {
 	JobID   string
 	Success bool

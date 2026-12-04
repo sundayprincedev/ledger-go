@@ -152,7 +152,7 @@ func TestKYCFailureFailsJobAndReleasesClaim(t *testing.T) {
 	wr := NewWriteWorker(context.Background())
 
 	jobCh := make(chan *Job, 1)
-	errCh := make(chan error, 2)
+	errCh := make(chan Failure, 2)
 	resultsCh := make(chan JobResult, 1)
 
 	wr.Start(1, jobCh, errCh, resultsCh, wr.WriteWork(registry, testStore(t), ledger.NewBalances(), testWriter(t)))

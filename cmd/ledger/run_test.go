@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sundayprincedev/ledger/internal/eledger"
 	"github.com/sundayprincedev/ledger/internal/journal"
 	"github.com/sundayprincedev/ledger/internal/ledger"
 )
@@ -21,6 +24,7 @@ func testConfig(t *testing.T) config {
 	return config{
 		seedPath:    seedFile,
 		journalPath: filepath.Join(t.TempDir(), "ledger.log"),
+		eledgerPath: filepath.Join(t.TempDir(), "errors.jsonl"),
 		grace:       time.Second,
 	}
 }
@@ -182,5 +186,118 @@ func TestDrainCancelsWorkAfterTheGracePeriod(t *testing.T) {
 
 	if forced := <-result; !forced {
 		t.Fatal("expected the drain to report that it had to force cancellation")
+	}
+}
+
+func readELedger(t *testing.T, path string) []eledger.EledgerEntry {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("opening the error ledger: %v", err)
+	}
+	defer file.Close()
+
+	var entries []eledger.EledgerEntry
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		var entry eledger.EledgerEntry
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+			t.Fatalf("an error ledger line must be valid JSON: %v", err)
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+func TestRunRecordsStartupAndACompletedShutdown(t *testing.T) {
+	cfg := testConfig(t)
+
+	if _, err := run(context.Background(), cfg, &bytes.Buffer{}); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	if _, err := run(context.Background(), cfg, &bytes.Buffer{}); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+
+	entries := readELedger(t, cfg.eledgerPath)
+	if len(entries) != 8 {
+		t.Fatalf("expected startup, 2 failures and shutdown per run, got %d entries: %+v", len(entries), entries)
+	}
+
+	if !strings.Contains(entries[0].Note, "first run") {
+		t.Fatalf("the first record must be a first-run startup, got %+v", entries[0])
+	}
+	if entries[3].Source != eledger.SourceShutdown || entries[3].ShutdownReason != eledger.ShutdownCompleted {
+		t.Fatalf("a run that finishes on its own must end with a completed marker, got %+v", entries[3])
+	}
+	if entries[4].Source == eledger.SourceCrash || entries[4].ShutdownReason != eledger.ShutdownCompleted {
+		t.Fatalf("a rerun after a clean stop is a clean restart, got %+v", entries[4])
+	}
+	if entries[7].Source != eledger.SourceShutdown {
+		t.Fatalf("the last record must be the shutdown marker, got %+v", entries[7])
+	}
+	for i, entry := range entries {
+		if entry.EntryID != uint64(i+1) {
+			t.Fatalf("IDs must run 1-8 with no gap, entry %d has %d", i, entry.EntryID)
+		}
+	}
+}
+
+func TestRunRecordsAStartupFailureAsTheShutdownReason(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.seedPath = filepath.Join(t.TempDir(), "missing.json")
+
+	if _, err := run(context.Background(), cfg, &bytes.Buffer{}); err == nil {
+		t.Fatal("a missing seed file must fail the run")
+	}
+
+	entries := readELedger(t, cfg.eledgerPath)
+	if len(entries) != 3 {
+		t.Fatalf("expected startup, the failure and the shutdown marker, got %d: %+v", len(entries), entries)
+	}
+
+	failure := entries[1]
+	if failure.Source != eledger.SourceSystem || failure.Category != eledger.CategorySystem || failure.Note != "failed to load seed file" {
+		t.Fatalf("expected a system record for the seed failure, got %+v", failure)
+	}
+	if len(failure.Chain) == 0 || !strings.Contains(failure.Chain[len(failure.Chain)-1].Message, "no such file") {
+		t.Fatalf("the failure must carry the error chain down to its cause, got %+v", failure.Chain)
+	}
+	if failure.ShutdownReason != "" || failure.JobID != "" || failure.Intent != nil {
+		t.Fatalf("a sequence failure has no shutdown reason, job or intent, got %+v", failure)
+	}
+
+	last := entries[2]
+	if last.Source != eledger.SourceShutdown || last.ShutdownReason != eledger.ShutdownStartupFailed {
+		t.Fatalf("a failed startup must still close with a marker, got %+v", last)
+	}
+}
+
+func TestRunWritesEveryFailedJobToTheErrorLedger(t *testing.T) {
+	cfg := testConfig(t)
+
+	if _, err := run(context.Background(), cfg, &bytes.Buffer{}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	var failures []eledger.EledgerEntry
+	for _, entry := range readELedger(t, cfg.eledgerPath) {
+		if entry.Source == eledger.SourceWrite {
+			failures = append(failures, entry)
+		}
+	}
+	if len(failures) != 2 {
+		t.Fatalf("expected one record per failed job, got %d: %+v", len(failures), failures)
+	}
+
+	categories := make(map[eledger.Category]bool)
+	for _, entry := range failures {
+		if entry.JobID == "" || entry.Intent == nil || len(entry.Chain) == 0 || entry.Note == "" {
+			t.Fatalf("a failure record needs its job, intent, chain and note: %+v", entry)
+		}
+		categories[entry.Category] = true
+	}
+	if !categories[eledger.CategoryTransfer] || !categories[eledger.CategoryCurrency] {
+		t.Fatalf("expected one transfer and one currency failure, got %v", categories)
 	}
 }
