@@ -1,0 +1,11 @@
+.git
+.gitignore
+serve-data
+*.log
+*.jsonl
+*.md
+tests
+config
+shared-types
+Dockerfile
+.dockerignore
