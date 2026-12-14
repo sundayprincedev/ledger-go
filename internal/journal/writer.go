@@ -62,21 +62,7 @@ func (lw *LogWriter) Append(payload []byte) error {
 		return apperrors.ErrPayloadTooLarge
 	}
 
-	payloadLen := uint32(len(payload))
-	timestamp := time.Now().UnixNano()
-
-	buf := make([]byte, headerSize+len(payload))
-
-	binary.BigEndian.PutUint32(buf[0:4], payloadLen)
-	binary.BigEndian.PutUint64(buf[4:12], uint64(timestamp))
-
-	headerCRC := crc32.ChecksumIEEE(buf[0:12])
-	binary.BigEndian.PutUint32(buf[12:16], headerCRC)
-
-	payloadCRC := crc32.ChecksumIEEE(payload)
-	binary.BigEndian.PutUint32(buf[16:20], payloadCRC)
-
-	copy(buf[headerSize:], payload)
+	buf := EncodeFrame(payload, time.Now().UnixNano())
 
 	if _, err := lw.file.Write(buf); err != nil {
 		lw.poisoned = true
@@ -89,6 +75,22 @@ func (lw *LogWriter) Append(payload []byte) error {
 	}
 
 	return nil
+}
+
+func EncodeFrame(payload []byte, timestamp int64) []byte {
+	buf := make([]byte, headerSize+len(payload))
+
+	binary.BigEndian.PutUint32(buf[0:4], uint32(len(payload)))
+	binary.BigEndian.PutUint64(buf[4:12], uint64(timestamp))
+
+	headerCRC := crc32.ChecksumIEEE(buf[0:12])
+	binary.BigEndian.PutUint32(buf[12:16], headerCRC)
+
+	payloadCRC := crc32.ChecksumIEEE(payload)
+	binary.BigEndian.PutUint32(buf[16:20], payloadCRC)
+
+	copy(buf[headerSize:], payload)
+	return buf
 }
 
 func (lw *LogWriter) Close() error {

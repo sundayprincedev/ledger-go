@@ -177,3 +177,24 @@ func TestPoisonBlocksAppendsUntilTheNextReset(t *testing.T) {
 		t.Fatalf("expected first and second only, got %d", len(entries))
 	}
 }
+
+func TestEncodeFrameIsWhatRecoveryReads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.log")
+	payload := []byte(`{"id":"framed"}`)
+
+	frame := EncodeFrame(payload, 1234567890)
+	if len(frame) != headerSize+len(payload) {
+		t.Fatalf("frame is %d bytes, want %d", len(frame), headerSize+len(payload))
+	}
+	if err := os.WriteFile(path, frame, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := RecoverAndClean(path)
+	if err != nil {
+		t.Fatalf("RecoverAndClean: %v", err)
+	}
+	if len(entries) != 1 || !bytes.Equal(entries[0].Payload, payload) || entries[0].Timestamp != 1234567890 {
+		t.Fatalf("unexpected entries: %+v", entries)
+	}
+}

@@ -24,6 +24,7 @@ type config struct {
 	journalPath string
 	eledgerPath string
 	grace       time.Duration
+	trace       bool
 }
 
 type tally struct {
@@ -101,6 +102,9 @@ func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 	defer cancelWork()
 
 	worker := jobs.NewWriteWorker(workCtx)
+	if cfg.trace {
+		worker.Tracer = stepPrinter{logger: logger}
+	}
 
 	jobCh := make(chan *jobs.Job)
 	errCh := make(chan jobs.Failure, 16)

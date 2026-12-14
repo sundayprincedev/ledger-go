@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 
 	apperrors "github.com/sundayprincedev/ledger/internal/errors"
 	"github.com/sundayprincedev/ledger/internal/ledger"
@@ -12,6 +13,7 @@ import (
 
 type WriteWorker struct {
 	*WorkerPool
+	Tracer Tracer
 }
 
 func NewWriteWorker(parent context.Context) *WriteWorker {
@@ -24,8 +26,10 @@ func (wr *WriteWorker) WriteWork(registry *ledger.IDRegistry, store *ledger.Acco
 		if !ok {
 			return apperrors.NewWorkerJobError(job.ID, "invalid payload", apperrors.ErrInvalidPayload)
 		}
+		wr.traceStart(job.ID, intent)
 		ack, err := wr.StartWritePipeline(ctx, registry, store, balances, writer, job.ID, intent)
 		if err != nil {
+			wr.traceFailure(job.ID, err)
 			return err
 		}
 		job.Ack = &ack
@@ -45,14 +49,19 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 	pipelineCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	report := wr.reporter(jobID)
+
 	if err := intent.Validate(); err != nil {
 		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepIntent, Err: err}
 	}
+	report(apperrors.PipelineStepIntent, "valid")
 
 	if len(IDRegistry.PendingIDs()) > 0 {
-		if _, resolverErr := StartResolverPipeline(pipelineCtx, Writer, IDRegistry, Balances); resolverErr != nil {
+		resolved, resolverErr := StartResolverPipeline(pipelineCtx, Writer, IDRegistry, Balances)
+		if resolverErr != nil {
 			return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepResolve, Err: resolverErr}
 		}
+		report(apperrors.PipelineStepResolve, strconv.Itoa(len(resolved.Completed))+" completed, "+strconv.Itoa(len(resolved.Failed))+" failed")
 	}
 
 	if err := checkContext(pipelineCtx, jobID, apperrors.PipelineStepRegister); err != nil {
@@ -67,6 +76,7 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 	if !RegisterResult.New {
 		switch RegisterResult.State {
 		case ledger.StateCompleted:
+			report(apperrors.PipelineStepRegister, "already completed")
 			return newAck(jobID, AckAlreadyCompleted), nil
 		case ledger.StatePending:
 			return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepRegister, Err: apperrors.ErrJobOutcomePending}
@@ -78,15 +88,16 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 	}
 
 	claimed = true
+	report(apperrors.PipelineStepRegister, "claimed")
 
 	var mainEntry ledger.Entry
 	var skipped []SkippedRecipient
 	var prepareErr error
 	switch intent.Type {
 	case OpSingleTransfer:
-		mainEntry, prepareErr = prepareSingle(pipelineCtx, AccountRegistry, jobID, intent)
+		mainEntry, prepareErr = prepareSingle(pipelineCtx, AccountRegistry, jobID, intent, report)
 	case OpBulkTransfer:
-		mainEntry, skipped, prepareErr = prepareBulk(pipelineCtx, AccountRegistry, jobID, intent)
+		mainEntry, skipped, prepareErr = prepareBulk(pipelineCtx, AccountRegistry, jobID, intent, report)
 	default:
 		return Ack{}, &apperrors.JobPipelineError{
 			JobID: jobID,
@@ -98,9 +109,12 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 		return Ack{}, prepareErr
 	}
 
+	report(apperrors.PipelineStepBuildEntry, strconv.Itoa(len(mainEntry.Lines))+" lines")
+
 	if entryValidationErr := mainEntry.Validate(); entryValidationErr != nil {
 		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepValidateEntry, Err: entryValidationErr}
 	}
+	report(apperrors.PipelineStepValidateEntry, "balanced")
 
 	if err := checkContext(pipelineCtx, jobID, apperrors.PipelineStepMarshal); err != nil {
 		return Ack{}, err
@@ -110,6 +124,7 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 	if marshalErr != nil {
 		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepMarshal, Err: marshalErr}
 	}
+	report(apperrors.PipelineStepMarshal, strconv.Itoa(len(payload))+" bytes")
 
 	if err := checkContext(pipelineCtx, jobID, apperrors.PipelineStepAppend); err != nil {
 		return Ack{}, err
@@ -153,6 +168,7 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 			failure.ResolverErr = resolverErr
 
 			if slices.Contains(resolverResult.Completed, jobID) {
+				report(apperrors.PipelineStepAppend, "outcome unknown, resolver found the entry in the journal")
 				return newAck(jobID, AckCompleted), nil
 			}
 		}
@@ -161,21 +177,24 @@ func (wr *WriteWorker) StartWritePipeline(ctx context.Context, IDRegistry *ledge
 	}
 
 	claimed = false
+	report(apperrors.PipelineStepAppend, "written and synced")
 
 	if err := Balances.Apply(mainEntry); err != nil {
 		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepApply, Err: err}
 	}
+	report(apperrors.PipelineStepApply, "balances updated")
 
 	if err := IDRegistry.Complete(jobID); err != nil {
 		return Ack{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepComplete, Err: err}
 	}
+	report(apperrors.PipelineStepComplete, "completed")
 
 	ack := newAck(jobID, AckCompleted)
 	ack.Skipped = skipped
 	return ack, nil
 }
 
-func prepareSingle(ctx context.Context, store *ledger.AccountStore, jobID string, intent Intent) (ledger.Entry, error) {
+func prepareSingle(ctx context.Context, store *ledger.AccountStore, jobID string, intent Intent, report stepReport) (ledger.Entry, error) {
 	if currCheckErrorIntent := store.CheckCurrency(intent.FromAccountID, intent.CurrencyCode); currCheckErrorIntent != nil {
 		return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorIntent}
 	}
@@ -188,10 +207,16 @@ func prepareSingle(ctx context.Context, store *ledger.AccountStore, jobID string
 		}
 		receiverCurrency = mismatch.AccountCurrency
 	}
+	if receiverCurrency == "" {
+		report(apperrors.PipelineStepCurrency, intent.CurrencyCode)
+	} else {
+		report(apperrors.PipelineStepCurrency, intent.CurrencyCode+" -> "+receiverCurrency+", will convert")
+	}
 
 	if err := kycChecker(store, intent); err != nil {
 		return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepKYC, Err: err}
 	}
+	report(apperrors.PipelineStepKYC, "within limits")
 
 	splitCut, splitErr := money.SplitHouseCut(intent.Amount)
 	if splitErr != nil {
@@ -201,6 +226,7 @@ func prepareSingle(ctx context.Context, store *ledger.AccountStore, jobID string
 	if len(splitCut) != 2 {
 		return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepSplit, Err: apperrors.ErrSplitShareCount}
 	}
+	report(apperrors.PipelineStepSplit, "house "+strconv.FormatInt(splitCut[0], 10)+", receiver "+strconv.FormatInt(splitCut[1], 10))
 
 	if err := checkContext(ctx, jobID, apperrors.PipelineStepBuildEntry); err != nil {
 		return ledger.Entry{}, err
@@ -215,12 +241,13 @@ func prepareSingle(ctx context.Context, store *ledger.AccountStore, jobID string
 		if convertErr != nil {
 			return ledger.Entry{}, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepConvert, Err: convertErr}
 		}
+		report(apperrors.PipelineStepConvert, strconv.FormatInt(splitCut[1], 10)+" "+intent.CurrencyCode+" -> "+strconv.FormatInt(convertedAmount, 10)+" "+receiverCurrency)
 		mainEntry, buildErr = buildCrossCurrencyEntry(store, jobID, intent, splitCut, receiverCurrency, convertedAmount)
 	}
 	return mainEntry, buildErr
 }
 
-func prepareBulk(ctx context.Context, store *ledger.AccountStore, jobID string, intent Intent) (ledger.Entry, []SkippedRecipient, error) {
+func prepareBulk(ctx context.Context, store *ledger.AccountStore, jobID string, intent Intent, report stepReport) (ledger.Entry, []SkippedRecipient, error) {
 	recipients := intent.Recipients
 	if len(recipients) == 0 {
 		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepIntent, Err: apperrors.ErrBulkTransferNoRecipients}
@@ -238,10 +265,12 @@ func prepareBulk(ctx context.Context, store *ledger.AccountStore, jobID string, 
 	if currCheckErrorIntent := store.CheckCurrency(intent.FromAccountID, intent.CurrencyCode); currCheckErrorIntent != nil {
 		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepCurrency, Err: currCheckErrorIntent}
 	}
+	report(apperrors.PipelineStepCurrency, "all "+intent.CurrencyCode)
 
 	if err := kycChecker(store, intent); err != nil {
 		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepKYC, Err: err}
 	}
+	report(apperrors.PipelineStepKYC, "sender within limit")
 
 	weights := make([]int64, len(recipients))
 	for i, recipient := range recipients {
@@ -251,6 +280,7 @@ func prepareBulk(ctx context.Context, store *ledger.AccountStore, jobID string, 
 	if allocateErr != nil {
 		return ledger.Entry{}, nil, &apperrors.JobPipelineError{JobID: jobID, Step: apperrors.PipelineStepSplit, Err: allocateErr}
 	}
+	report(apperrors.PipelineStepSplit, strconv.Itoa(len(shares))+" shares")
 
 	passed, rejected, recipientErr := kycCheckRecipients(store, recipients, shares)
 	if recipientErr != nil {
@@ -264,6 +294,7 @@ func prepareBulk(ctx context.Context, store *ledger.AccountStore, jobID string, 
 	for i, r := range rejected {
 		skipped[i] = SkippedRecipient{Index: r.Index, AccountID: r.AccountID, Share: r.Share}
 	}
+	report(apperrors.PipelineStepKYC, "receivers: "+strconv.Itoa(len(passed))+" passed, "+strconv.Itoa(len(skipped))+" skipped")
 
 	if err := checkContext(ctx, jobID, apperrors.PipelineStepBuildEntry); err != nil {
 		return ledger.Entry{}, nil, err
